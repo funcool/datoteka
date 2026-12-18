@@ -79,7 +79,7 @@
 
 (defn uri
   "Coerce the provided value to a URI via the `IUri` protocol
-  (currently implemented for `URI` and `String` values)."
+  (implemented for `Path`, `java.io.File`, `URI` and `String`)."
   [v]
   (pt/-uri v))
 
@@ -260,8 +260,8 @@
   (.getParent ^Path (pt/-path path)))
 
 (defn name
-  "Return a path representing the name of the file or
-  directory, or null if this path has zero elements."
+  "Return the name of the file or directory as a string, or the
+  empty string if this path has zero elements."
   [path]
   (str (.getFileName ^Path (pt/-path path))))
 
@@ -296,18 +296,20 @@
 (defn normalize
   "Normalize the path."
   [path]
-  (let [^String path (str (.normalize ^Path (pt/-path path)))]
+  (let [p (.normalize ^Path (pt/-path path))
+        ^String s (str p)]
     (cond
-      (= path "~")
-      (pt/-path *home*)
+      (= s "~")
+      *home*
 
-      (.startsWith path (str "~" *sep*))
-      (pt/-path (.replace path "~" ^String (.toString ^Object *home*)))
+      (.startsWith s (str "~" *sep*))
+      (pt/-path (str *home* *sep* (subs s (inc (count *sep*)))))
 
-      (not (.startsWith path *sep*))
-      (pt/-path (str *cwd* *sep* path))
+      (.isAbsolute p)
+      p
 
-      :else (pt/-path path))))
+      :else
+      (pt/-path (str *cwd* *sep* s)))))
 
 (defn join
   "Resolve path on top of an other path."
@@ -443,7 +445,8 @@
   deleted instead of its target, and NIO rejects a non-empty
   directory with `DirectoryNotEmptyException` (its children are
   left untouched). An empty directory can be deleted in this
-  non-recursive mode."
+  non-recursive mode. Unknown option keys are ignored, so a typo
+  in `:recursive?` silently keeps the recursive default."
   ([path]
    (delete path nil))
   ([path {:keys [recursive?] :or {recursive? true}}]
@@ -469,8 +472,18 @@
   example, renaming a directory on the same FileStore will usually not
   require moving the entries in the directory. When moving a directory
   requires that its entries be moved then this method fails (by
-  throwing an IOException)."
-  ([src dst] (move src dst #{:atomic :replace}))
+  throwing an IOException).
+
+  The two-argument form defaults to `#{:atomic :replace}`, but if
+  the platform rejects the atomic move (for example, source and
+  target are on different filesystems) it retries once without
+  `:atomic`. The three-argument form never retries: `:atomic`
+  there is an explicit request and its failure is propagated."
+  ([src dst]
+   (try
+     (move src dst #{:atomic :replace})
+     (catch java.nio.file.AtomicMoveNotSupportedException _
+       (move src dst #{:replace}))))
   ([src dst flags]
    (let [^Path src (pt/-path src)
          ^Path dst (pt/-path dst)
@@ -528,7 +541,7 @@
 
 (defmethod print-method Path
   [^Path v ^Writer w]
-  (.write w (str "#java.nio/path \"" (.toString v) "\"")))
+  (.write w (str "#java.nio/path " (pr-str (.toString v)))))
 
 (defmethod print-dup Path
   [^Path v ^Writer w]
@@ -536,13 +549,19 @@
 
 (defmethod print-method File
   [^File v ^Writer w]
-  (.write w (str "#java.io/file \"" (.toString v) "\"")))
+  (.write w (str "#java.io/file " (pr-str (.toString v)))))
 
 (defmethod print-dup File
   [^File v ^Writer w]
   (print-method v w))
 
 (extend-protocol pt/IUri
+  Path
+  (-uri [v] (.toUri ^Path v))
+
+  java.io.File
+  (-uri [v] (.toURI ^java.io.File v))
+
   URI
   (-uri [v] v)
 
@@ -564,9 +583,11 @@
 
   clojure.lang.Sequential
   (-path [v]
-    (reduce #(.resolve ^Path %1 ^Path %2)
-            (pt/-path (first v))
-            (map pt/-path (rest v)))))
+    (if (empty? v)
+      (throw (IllegalArgumentException. "empty sequential cannot be coerced to a path"))
+      (reduce #(.resolve ^Path %1 ^Path %2)
+              (pt/-path (first v))
+              (map pt/-path (rest v))))))
 
 (extend-protocol jio/Coercions
   Path
@@ -579,6 +600,9 @@
 (def ^:private default-write-opts
   (interpret-open-opts #{:truncate :create :write}))
 
+(def ^:private append-write-opts
+  (interpret-open-opts #{:append :create :write}))
+
 (defn- path->input-stream
   ([^Path path]
    (path->input-stream path nil))
@@ -590,8 +614,10 @@
      (Files/newInputStream path opts))))
 
 (defn- path->output-stream
-  [^Path path]
-  (Files/newOutputStream path default-write-opts))
+  ([^Path path]
+   (path->output-stream path nil))
+  ([^Path path {:keys [append]}]
+   (Files/newOutputStream path (if append append-write-opts default-write-opts))))
 
 (extend-type Path
   jio/IOFactory
@@ -599,12 +625,12 @@
     (let [^InputStream is (path->input-stream path)]
       (jio/make-reader is opts)))
   (make-writer [path opts]
-    (let [^OutputStream os (path->output-stream path)]
+    (let [^OutputStream os (path->output-stream path opts)]
       (jio/make-writer os opts)))
   (make-input-stream [path opts]
     (jio/make-input-stream (path->input-stream path opts) opts))
   (make-output-stream [path opts]
-    (jio/make-output-stream (path->output-stream path) opts)))
+    (jio/make-output-stream (path->output-stream path opts) opts)))
 
 ;; SPEC
 

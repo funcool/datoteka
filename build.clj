@@ -16,6 +16,7 @@
   (b/delete {:path "target"}))
 
 (defn jar [_]
+  (b/delete {:path class-dir})
   (b/write-pom
    {:class-dir class-dir
     :lib lib

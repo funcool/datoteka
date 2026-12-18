@@ -58,8 +58,13 @@
 
 (defn coercible?
   "Check if the provided object can be coercible to input stream or
-  output stream. In other workds: checks if it satisfies the
-  jio/IOFactory protocol."
+  output stream. In other words: checks if it satisfies the
+  jio/IOFactory protocol. Note that `clojure.java.io` registers a
+  default `IOFactory` implementation for `Object`, so nominally
+  every value (including `nil`) satisfies the protocol; values
+  without a specific implementation only really work when the
+  default implementation can coerce them (via `Coercions`/file
+  coercion), and fail when actually used otherwise."
   [o]
   (satisfies? jio/IOFactory o))
 
@@ -93,8 +98,8 @@
   (jio/make-input-stream x opts))
 
 (defn output-stream
-  "Attempts to coerce its argument into an open java.io.InputStream.
-  Default implementations always return a java.io.BufferedInputStream.
+  "Attempts to coerce its argument into an open java.io.OutputStream.
+  Default implementations always return a java.io.BufferedOutputStream.
 
   Convenciency API, it forwards directly to the
   `clojure.java.io/make-output-stream`."
@@ -188,9 +193,10 @@
   (DataOutputStream. ^OutputStream output))
 
 (defn close
-  "Close any AutoCloseable resource."
+  "Close any AutoCloseable resource. Closing `nil` is a no-op."
   [^AutoCloseable stream]
-  (.close stream))
+  (when stream
+    (.close stream)))
 
 (defn flush
   "Flush the OutputStream"
@@ -214,7 +220,8 @@
 
   The `dst` argument should be an instance of OutputStream
   If size is provided, no more than that bytes will be written to the
-  `dst`."
+  `dst`. The destination is always flushed, and it is also closed
+  when the `:close` option is true."
   [dst content & {:keys [size offset close] :or {close false} :as opts}]
   (assert (output-stream? dst) "expected instance of OutputStream for dst")
   (try
@@ -234,14 +241,18 @@
       (string? content)
       (let [encoding (or (:encoding opts) "UTF-8")
             data     (.getBytes ^String content ^String encoding)]
-        (write dst data opts))
+        (write dst data (dissoc opts :close)))
 
       :else
       (with-open [^InputStream input (jio/make-input-stream content opts)]
         (copy input dst opts)))
 
     (finally
-      (flush dst))))
+      (try
+        (flush dst)
+        (finally
+          (when close
+            (.close ^OutputStream dst)))))))
 
 (defn write*
   "A specialized version of `write` that coerces `dst` to a output

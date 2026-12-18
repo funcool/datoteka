@@ -1,6 +1,7 @@
 all: doc
 
 doc:
+	rm -rf dist/latest
 	mkdir -p dist/latest/
 	cd ..; clojure -A:dev:codox -M doc.clj;
 

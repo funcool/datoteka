@@ -4,7 +4,7 @@ A Clojure filesystem/path library on JVM NIO (`java.nio.file.Path`, not `java.io
 
 ## Commands (verified locally)
 
-- Full test suite: `clojure -M:dev -m user` — there is no `:test` alias; `test/user.clj` is both the REPL helper namespace and the `-main` runner, and it exits non-zero only when `fail > 0` (test *errors* alone do not set the exit code, so check the printed summary too).
+- Full test suite: `clojure -M:dev -m user` — there is no `:test` alias; `test/user.clj` is both the REPL helper namespace and the `-main` runner, and it exits with `fail + error` as the exit code.
 - Focused test: `clojure -M:dev -e "(require 'user) (user/run-test 'datoteka.tests.test-core/read-1)"` (var symbol for one test, namespace symbol for the whole namespace; the var path (`test-vars`) is silent on success).
 - REPL: `./scripts/repl` (= `clojure -M:dev:repl -m rebel-readline.main`, heap capped at 128 MB).
 - Build jar: `clojure -T:build jar` (tools.build via `:build` alias → `build.clj`, emits `target/datoteka-4.0.0-<git-rev-count>.jar`); `clojure -T:build clean` deletes `target/`.
@@ -25,7 +25,7 @@ A Clojure filesystem/path library on JVM NIO (`java.nio.file.Path`, not `java.io
 ## Gotchas an agent would otherwise miss
 
 - Global side effects on load: `datoteka.fs` extends `IPath` for `String`/`Path`/`File`/`URI`/`URL`/sequentials and extends `clojure.java.io` `Coercions`/`IOFactory` for `Path`; `datoteka.io` additionally **replaces** the `IOFactory` impl for `InputStream` itself (and for the unsynchronized Commons IO stream types) so plain `clojure.java.io` calls return unsynchronized buffered streams JVM-wide — requiring `datoteka.io` changes behavior for unrelated code in the same process.
-- `io/read` and `io/write` work on already-open streams and do not close them (`write` only flushes in `finally`); the coercing, closing variants are `io/read*` and `io/write*` (they `with-open` a `jio/make-input-stream`/`make-output-stream`).
+- `io/read` and `io/write` work on already-open streams and do not close them (`write` flushes in `finally`, and also closes the destination when passed `:close true`); the coercing, closing variants are `io/read*` and `io/write*` (they `with-open` a `jio/make-input-stream`/`make-output-stream`).
 - `fs/list-dir` returns a lazy seq over an open `Files/newDirectoryStream` that is only closed when the seq is exhausted — fully realize it (e.g. `vec`) or the stream leaks.
 - `fs/*cwd*`, `*home*`, `*tmp-dir*`, `*sep*`, `*os-name*`, and `*system*` are `^:dynamic` vars captured once at namespace load; `fs/normalize` (including `~` expansion) uses those captured values, not the process's current directory at call time.
 - Both `fs.clj` and `io.clj` set `*warn-on-reflection*` to `true` — keep type hints on interop calls and treat new reflection warnings as failures.

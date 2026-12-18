@@ -51,7 +51,6 @@
 (defn -main
   [& args]
   (require 'datoteka.tests.test-core)
-  (let [{:keys [fail]} (test/run-all-tests #"^datoteka.tests.*")]
-    (if (pos? fail)
-      (System/exit fail)
-      (System/exit 0))))
+  (let [{:keys [fail error]} (test/run-all-tests #"^datoteka.tests.*")
+        total (+ fail error)]
+    (System/exit total)))

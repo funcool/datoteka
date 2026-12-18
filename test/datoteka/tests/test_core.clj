@@ -291,7 +291,12 @@
   (t/is (= (java.net.URI. "file:///tmp")
            (fs/uri "file:///tmp")))
   (let [uri (java.net.URI. "file:///tmp")]
-    (t/is (identical? uri (fs/uri uri)))))
+    (t/is (identical? uri (fs/uri uri))))
+  (t/is (= (.toUri (fs/path "/tmp/foo"))
+           (fs/uri (fs/path "/tmp/foo"))))
+  (t/is (= (.toURI (java.io.File. "/tmp/foo"))
+           (fs/uri (java.io.File. "/tmp/foo"))))
+  (t/is (= (fs/path "/tmp") (fs/path (fs/uri (fs/path "/tmp"))))))
 
 (t/deftest path-prefix-suffix-test
   (t/is (fs/starts-with? "/foo/bar" "/foo"))
@@ -323,6 +328,8 @@
   (t/is (= (fs/path "/tmp/foo") (fs/path (java.io.File. "/tmp/foo"))))
   (t/is (fs/path? (fs/path "/tmp")))
   (t/is (not (fs/path? "/tmp")))
+  (t/is (thrown-with-msg? IllegalArgumentException #"empty"
+                          (fs/path [])))
   (t/is (fs/file? (fs/file "/tmp"))))
 
 (t/deftest predicate-variants-test
@@ -358,6 +365,8 @@
 
 (t/deftest normalize-variants-test
   (t/is (= (fs/join fs/*home* "sub") (fs/normalize "~/sub")))
+  ;; Only the leading ~ is home; later tildes are literal name chars.
+  (t/is (= (fs/join fs/*home* "a~b") (fs/normalize "~/a~b")))
   (t/is (= (fs/join fs/*cwd* "sub") (fs/normalize "sub")))
   (t/is (= (fs/path "/b") (fs/normalize "/a/../b")))
   (let [dir (fs/create-tempdir)]
@@ -503,7 +512,11 @@
   (t/is (= "#java.nio/path \"/tmp/foo\""
            (with-out-str (print-dup (fs/path "/tmp/foo") *out*))))
   (t/is (= (fs/path "/tmp/foo") (read-string "#java.nio/path \"/tmp/foo\"")))
-  (t/is (= (fs/file "/tmp/foo") (read-string "#java.io/file \"/tmp/foo\""))))
+  (t/is (= (fs/file "/tmp/foo") (read-string "#java.io/file \"/tmp/foo\"")))
+  ;; Round-trip must survive characters that need escaping.
+  (doseq [s ["/tmp/a\"b\\c" "/tmp/with\nnewline"]]
+    (t/is (= (fs/path s) (read-string (pr-str (fs/path s)))))
+    (t/is (= (fs/file s) (read-string (pr-str (fs/file s)))))))
 
 (t/deftest path-spec-test
   (t/is (= (fs/path "/tmp") (s/conform :datoteka.fs/path "/tmp")))
@@ -523,7 +536,14 @@
           (.write ^java.io.Writer w "new"))
         (t/is (= "new" (slurp file)))
         (with-open [in (jio/input-stream file)]
-          (t/is (= "new" (slurp in)))))
+          (t/is (= "new" (slurp in))))
+        ;; :append is honored by both Path writer paths.
+        (with-open [w (io/writer file :append true)]
+          (.write ^java.io.Writer w "!"))
+        (t/is (= "new!" (slurp file)))
+        (with-open [out (io/output-stream file :append true)]
+          (.write ^java.io.OutputStream out (.getBytes "?" "UTF-8")))
+        (t/is (= "new!?" (String. (io/read* file) "UTF-8"))))
       (finally
         (fs/delete dir)))))
 
@@ -595,7 +615,8 @@
   (with-open [out (io/bytes-output-stream)]
     (t/is (nil? (io/flush out))))
   (let [in (io/bytes-input-stream (byte-array [1]))]
-    (t/is (nil? (io/close in)))))
+    (t/is (nil? (io/close in))))
+  (t/is (nil? (io/close nil))))
 
 (t/deftest io-write-variants-test
   (let [data (byte-array [1 2 3 4 5])]
@@ -665,6 +686,56 @@
            (slurp (io/reader (io/buffered-input-stream
                               (io/bytes-input-stream (.getBytes "niño" "UTF-8")))
                              :encoding "UTF-8")))))
+
+(t/deftest move-cross-store-test
+  (let [tmp-dir (fs/create-tempdir)
+        cwd-dir (fs/create-tempdir :dir fs/*cwd*)]
+    (try
+      (let [src   (write-temp-file tmp-dir "cross.txt" (byte-array [1 2]))
+            dst   (fs/join cwd-dir "cross.txt")
+            other (write-temp-file cwd-dir "other.txt" (byte-array [3]))]
+        (when (not= (java.nio.file.Files/getFileStore (fs/path tmp-dir))
+                    (java.nio.file.Files/getFileStore (fs/path cwd-dir)))
+          ;; Different file stores: explicit :atomic must propagate,
+          ;; while the 2-arity default falls back and succeeds.
+          (t/is (thrown? java.nio.file.AtomicMoveNotSupportedException
+                         (fs/move src dst #{:atomic})))
+          (fs/move src dst)
+          (t/is (not (fs/exists? src)))
+          (t/is (= [1 2] (vec (io/read* dst))))
+          (t/is (fs/exists? other))))
+      (finally
+        (fs/delete tmp-dir)
+        (fs/delete cwd-dir)))))
+
+(t/deftest io-write-close-test
+  (let [dir (fs/create-tempdir)]
+    (try
+      (let [path (fs/join dir "close.txt")
+            fos  (java.io.FileOutputStream. (fs/file path))]
+        (t/is (= 5 (io/write fos "hello" :close true)))
+        (t/is (thrown? java.io.IOException (.write fos 65)))
+        (t/is (= "hello" (slurp path))))
+      (let [path (fs/join dir "open.txt")
+            fos  (java.io.FileOutputStream. (fs/file path))]
+        (io/write fos (byte-array [104 105]) :close false)
+        ;; Still open: writing more works, then close it ourselves.
+        (.write fos 33)
+        (.close fos)
+        (t/is (= "hi!" (slurp path))))
+      ;; A failing write still closes when :close true. The piped
+      ;; stream fails on write because its read end is closed; the
+      ;; proxy only intercepts close to record that it happened.
+      (let [closed (atom false)
+            pin    (java.io.PipedInputStream.)
+            out    (proxy [java.io.PipedOutputStream] []
+                     (close [] (reset! closed true)))]
+        (.connect pin out)
+        (.close pin)
+        (t/is (thrown? java.io.IOException (io/write out (byte-array [1]) :close true)))
+        (t/is @closed))
+      (finally
+        (fs/delete dir)))))
 
 
 

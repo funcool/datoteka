@@ -72,6 +72,14 @@ git rev-parse -q --verify "refs/tags/$VERSION" >/dev/null \
   && die "tag $VERSION already exists locally"
 [ -z "$(git ls-remote --tags origin "$VERSION" 2>/dev/null || true)" ] \
   || die "tag $VERSION already exists on origin"
+if [ "$DRY_RUN" = true ]; then
+  printf 'would fetch origin and check that origin/master is an ancestor of HEAD\n'
+else
+  git fetch origin \
+    || die "git fetch origin failed (network or origin unreachable); not publishing"
+  git merge-base --is-ancestor origin/master HEAD \
+    || die "origin/master is not an ancestor of HEAD (update local master first); not publishing"
+fi
 grep -Eq "^## Version ${VERSION}([[:space:]]|$)" CHANGES.md \
   || grep -Eq "^## Version ${MAJOR_MINOR}([[:space:].]|$)" CHANGES.md \
   || die "CHANGES.md has no entry for $VERSION (expected a '## Version $VERSION' or '## Version $MAJOR_MINOR' heading)"
@@ -169,6 +177,12 @@ clojure -M -e '
                              #":git/url \"https://github\.com/funcool/datoteka\.git\"\}\n```"
                              (str ":git/url \"https://github.com/funcool/datoteka.git\"}\n\n;; OR\n\nnz.niwi/datoteka {:mvn/version \"" m "\"}\n```")))))
 '
+grep -qF ":git/tag \"$VERSION\"" README.md \
+  || die "README rewrite failed: expected :git/tag \"$VERSION\" in README.md (snippet format changed?)"
+grep -qF ":git/sha \"$RELEASE_SHA\"" README.md \
+  || die "README rewrite failed: expected :git/sha \"$RELEASE_SHA\" in README.md (snippet format changed?)"
+grep -qF ":mvn/version \"$MAVEN_VERSION\"" README.md \
+  || die "README rewrite failed: expected :mvn/version \"$MAVEN_VERSION\" in README.md (snippet format changed?)"
 git add README.md
 git commit -m "Update readme"
 
