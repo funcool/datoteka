@@ -258,10 +258,8 @@
   "Read all data or specified size input and return a byte array.
   The `input` parameter should be instance of InputStream"
   [input & {:keys [size]}]
-  (assert (input-stream? input) "expected InputStream instance for `input`")
-  (let [input (if size
-                (bounded-input-stream input size)
-                input)]
+  (if size
+    (IOUtils/toByteArray ^InputStream input ^long size)
     (IOUtils/toByteArray ^InputStream input)))
 
 (defn read*
