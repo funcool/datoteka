@@ -1,5 +1,21 @@
 # Changelog #
 
+## Version 4.1 ##
+
+- Add filesystem primitives to `datoteka.fs`:
+  - `fs/delete` accepts `{:recursive? false}` to delete a single entry: returns `true` when deleted and `false` when missing, deletes the link itself instead of its target, and rejects non-empty directories; the no-option behavior is unchanged.
+  - Add `fs/list-dir-entries`, which returns a vector of direct children with the directory stream closed before returning.
+  - Support `:nofollow-links true` when opening a `Path` as an input stream (via `datoteka.io/input-stream` or `clojure.java.io/input-stream`), passing `LinkOption/NOFOLLOW_LINKS` to the NIO open itself.
+  - Add `fs/usable-space`, `fs/total-space` and `fs/unallocated-space` for the `FileStore` holding a path.
+- Add convenience helpers to `datoteka.fs`: `fs/copy`, `fs/create-file`, `fs/create-symlink`/`fs/read-link`, `fs/uri`, `fs/starts-with?`/`fs/ends-with?` and `fs/same-file?`.
+- Simplify `io/read` size handling by using the `IOUtils/toByteArray` overload that takes a size.
+- Fix bugs uncovered by expanding the test suite to the full public `fs`/`io` API:
+  - `fs/relativize` now follows `Path.relativize` argument order (from base to other); this changes its previous (inverted) result.
+  - `fs/split-ext` only considers dots in the file name, so dots in directories and dotfiles are no longer mistaken for extensions.
+  - `fs/list-dir` on an empty directory returns an empty seq instead of `[nil]`, and closes the stream.
+  - `io/read-to-buffer` now accounts for `:offset` when computing its default size.
+- Tooling: the build now reads the canonical version from the `VERSION` file, and `scripts/release.sh` automates tagging, Clojars publishing and the README install snippet.
+
 ## Version 4.0 ##
 
 - Stabilize datoteka.io API:
