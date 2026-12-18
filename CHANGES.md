@@ -1,5 +1,20 @@
 # Changelog #
 
+## Version 4.2 ##
+
+- Fix bugs found by auditing the full public `fs`/`io` API, preserving compatibility:
+  - `Path`/`File` printing now escapes the path string, so printed `#java.nio/path`/`#java.io/file` literals containing quotes, backslashes or newlines read back as the same value.
+  - `fs/normalize` only expands a leading `~` (later tildes are literal name characters) and detects absolute paths on the `Path` itself instead of by string prefix.
+  - The `clojure -M:dev -m user` test runner now exits with `fail + error` instead of ignoring errors.
+- Honor options that were previously accepted but silently ignored:
+  - `io/write` closes the destination when passed `:close true` (the destination is always flushed, as before).
+  - Writers and output streams on a `Path` honor `:append true` instead of truncating.
+- Extend `fs/uri` to `Path` and `java.io.File` values (previously only `URI` and strings), keeping the existing behavior for those.
+- Make the two-argument `fs/move` work across filesystems: when the platform rejects the default atomic move, it retries once without `:atomic`; an explicit `#{:atomic}` still propagates the failure.
+- Clarify misleading documentation without changing behavior: `io/coercible?` (nominally true for every value via `clojure.java.io`'s default `IOFactory` implementation), `io/output-stream`, `fs/name`, and that unknown option keys in `fs/delete` are ignored (so a typo in `:recursive?` keeps the recursive default).
+- Harden the build, docs and release tooling: the jar and generated API documentation no longer carry over stale files from previous runs, and `scripts/release.sh` now verifies before publishing that the remote `master` is an ancestor of `HEAD` and that the rewritten README snippet contains the expected tag, sha and Maven version.
+- Minor guards: `io/close` on `nil` is now a no-op, and coercing an empty sequential to a path reports a clear `IllegalArgumentException`.
+
 ## Version 4.1 ##
 
 - Add filesystem primitives to `datoteka.fs`:
