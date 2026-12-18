@@ -17,13 +17,13 @@ more detailed information.
 
 ```clojure
 funcool/datoteka
-{:git/tag "4.1.0"
- :git/sha "82867be"
+{:git/tag "4.2.0"
+ :git/sha "e6e3fa3"
  :git/url "https://github.com/funcool/datoteka.git"}
 
 ;; OR
 
-nz.niwi/datoteka {:mvn/version "4.1.0-94"}
+nz.niwi/datoteka {:mvn/version "4.2.0-97"}
 ```
 
 ## Getting Started
