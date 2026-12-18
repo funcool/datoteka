@@ -1,10 +1,12 @@
 (ns build
   (:refer-clojure :exclude [compile])
   (:require
+   [clojure.string :as str]
    [clojure.tools.build.api :as b]))
 
 (def lib 'nz.niwi/datoteka)
-(def version (str "3.2.0-" (b/git-count-revs nil)))
+(def version-base (str/trim (slurp "VERSION")))
+(def version (str version-base "-" (b/git-count-revs nil)))
 (def class-dir "target/classes")
 (def jar-file (format "target/%s-%s.jar" (name lib) version))
 
