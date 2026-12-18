@@ -275,8 +275,8 @@
   [input buffer & {:keys [size offset]}]
   (assert (input-stream? input) "expected InputStream instance for `input`")
 
-  (let [size   (or size (alength ^bytes buffer))
-        offset (or offset 0)]
+  (let [offset (or offset 0)
+        size   (or size (- (alength ^bytes buffer) offset))]
     (IOUtils/read ^InputStream input
                   ^bytes buffer
                   (int offset)

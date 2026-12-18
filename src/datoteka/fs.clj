@@ -39,6 +39,7 @@
    java.net.URI
    java.net.URL
    java.nio.file.CopyOption
+   java.nio.file.DirectoryStream
    java.nio.file.FileVisitResult
    java.nio.file.Files
    java.nio.file.LinkOption
@@ -75,6 +76,12 @@
    (pt/-path fst))
   ([fst & more]
    (pt/-path (cons fst more))))
+
+(defn uri
+  "Coerce the provided value to a URI via the `IUri` protocol
+  (currently implemented for `URI` and `String` values)."
+  [v]
+  (pt/-uri v))
 
 (def ^:private open-opts-map
   {:truncate StandardOpenOption/TRUNCATE_EXISTING
@@ -185,10 +192,40 @@
   [path]
   (Files/isWritable (pt/-path path)))
 
+(defn same-file?
+  "Check if both paths refer to the same file. Throws an
+  `IOException` if either path does not exist."
+  [path other]
+  (Files/isSameFile (pt/-path path) (pt/-path other)))
+
 (defn size
   "Return the file size."
   [path]
   (-> path pt/-path Files/size))
+
+(defn usable-space
+  "Return the usable space in bytes reported by the file store
+  holding the provided path, as seen by this JVM. This is neither
+  the total capacity of the filesystem nor a guaranteed quota.
+  NIO errors (for example, a non-existent path) are propagated."
+  [path]
+  (.getUsableSpace (Files/getFileStore ^Path (pt/-path path))))
+
+(defn total-space
+  "Return the total capacity in bytes of the file store holding
+  the provided path. NIO errors (for example, a non-existent
+  path) are propagated."
+  [path]
+  (.getTotalSpace (Files/getFileStore ^Path (pt/-path path))))
+
+(defn unallocated-space
+  "Return the unallocated space in bytes reported by the file
+  store holding the provided path. Unlike `usable-space`, this
+  does not account for space reserved or inaccessible to this
+  JVM. NIO errors (for example, a non-existent path) are
+  propagated."
+  [path]
+  (.getUnallocatedSpace (Files/getFileStore ^Path (pt/-path path))))
 
 (defn permissions
   "Returns the string representation of the
@@ -229,14 +266,20 @@
   (str (.getFileName ^Path (pt/-path path))))
 
 (defn split-ext
-  "Returns a vector of `[^String name ^String extension]`."
+  "Returns a vector of `[path-without-extension extension]`, where
+  the extension includes the leading dot, or `nil` when the file
+  name has no extension. Only the file name is considered, so
+  dots in directory names and dotfiles (`.bashrc`) do not count
+  as extensions."
   [path]
   (let [^Path path (pt/-path path)
         ^String path-str (.toString path)
-        i (.lastIndexOf path-str ".")]
-    (if (pos? i)
-      [(subs path-str 0 i)
-       (subs path-str i)]
+        ^String file-name (some-> (.getFileName path) str)
+        i (when file-name (.lastIndexOf file-name "."))]
+    (if (and i (pos? i))
+      (let [j (+ (- (count path-str) (count file-name)) i)]
+        [(subs path-str 0 j)
+         (subs path-str j)])
       [path-str nil])))
 
 (defn ext
@@ -277,10 +320,28 @@
    (reduce join base (cons path more))))
 
 (defn relativize
-  "Returns the relationship between two paths."
+  "Return the relative path from `base` to `other` (as in
+  `Path.relativize`): resolving the result against `base`
+  yields `other`."
   [base other]
-  (.relativize ^Path (pt/-path other)
-               ^Path (pt/-path base)))
+  (.relativize ^Path (pt/-path base)
+               ^Path (pt/-path other)))
+
+(defn starts-with?
+  "Check if the provided path starts with the given prefix path.
+  The comparison is by path name elements, so `/foo/bar` starts
+  with `/foo` but not with `/foo/ba`."
+  [path prefix]
+  (.startsWith ^Path (pt/-path path)
+               ^Path (pt/-path prefix)))
+
+(defn ends-with?
+  "Check if the provided path ends with the given suffix path.
+  The comparison is by path name elements, so `/foo/bar` ends
+  with `bar` but not with `ar`."
+  [path suffix]
+  (.endsWith ^Path (pt/-path path)
+             ^Path (pt/-path suffix)))
 
 (defn file
   "Create a file instance"
@@ -299,13 +360,17 @@
   ([stream] (list-dir-lazy-seq stream (seq stream)))
   ([stream s]
    (lazy-seq
-    (let [p1 (first s)
-          p2 (rest s)]
-      (if (seq p2)
-        (cons p1 (list-dir-lazy-seq stream p2))
-        (do
-          (.close ^java.lang.AutoCloseable stream)
-          (cons p1 nil)))))))
+    (if (nil? s)
+      (do
+        (.close ^java.lang.AutoCloseable stream)
+        nil)
+      (let [p1 (first s)
+            p2 (rest s)]
+        (if (seq p2)
+          (cons p1 (list-dir-lazy-seq stream p2))
+          (do
+            (.close ^java.lang.AutoCloseable stream)
+            (cons p1 nil))))))))
 
 (defn list-dir
   "Return a lazy seq of files and directories found under the provided
@@ -323,12 +388,38 @@
          stream (Files/newDirectoryStream ^Path path glob)]
      (list-dir-lazy-seq stream))))
 
+(defn- directory-stream->vec
+  [^DirectoryStream stream]
+  (c/with-open [_ stream]
+    (vec stream)))
+
+(defn list-dir-entries
+  "Return a vector with the direct children of the provided
+  directory. The order of entries is not guaranteed. Unlike
+  `list-dir`, the directory stream is fully realized and closed
+  before this function returns, so loading all entries into
+  memory is expected."
+  ([path]
+   (directory-stream->vec (Files/newDirectoryStream (pt/-path path))))
+  ([path ^String glob]
+   (directory-stream->vec (Files/newDirectoryStream ^Path (pt/-path path) glob))))
+
 (defn create-dir
   "Create a new directory with all its parents if they does not exists."
   [path & {:keys [perms] :or {perms "rwxr-xr-x"}}]
   (let [path (pt/-path path)
         attrs (make-permissions perms)]
     (Files/createDirectories ^Path path attrs)))
+
+(defn create-file
+  "Create a new empty file, failing with `FileAlreadyExistsException`
+  if it already exists."
+  [path & {:keys [perms]}]
+  (let [path (pt/-path path)
+        attrs (if (string? perms)
+                (make-permissions perms)
+                (make-array FileAttribute 0))]
+    (Files/createFile ^Path path attrs)))
 
 (defn- delete-recursive
   [^Path path]
@@ -342,12 +433,26 @@
        (Files/walkFileTree path)))
 
 (defn delete
-  "Delete recursiverly a directory or file."
-  [path]
-  (let [^Path path (pt/-path path)]
-    (if (regular-file? path)
-      (Files/deleteIfExists path)
-      (delete-recursive path))))
+  "Delete a directory or file.
+
+  By default (or with `{:recursive? true}`) a directory tree is
+  deleted recursively, preserving the historical behavior. With
+  `{:recursive? false}` only the entry itself is deleted, via
+  `Files/deleteIfExists`: it returns `true` when the entry was
+  deleted and `false` when it did not exist, a symbolic link is
+  deleted instead of its target, and NIO rejects a non-empty
+  directory with `DirectoryNotEmptyException` (its children are
+  left untouched). An empty directory can be deleted in this
+  non-recursive mode."
+  ([path]
+   (delete path nil))
+  ([path {:keys [recursive?] :or {recursive? true}}]
+   (let [^Path path (pt/-path path)]
+     (if recursive?
+       (if (regular-file? path)
+         (Files/deleteIfExists path)
+         (delete-recursive path))
+       (Files/deleteIfExists path)))))
 
 (defn move
   "Move or rename a file to a target file.
@@ -371,6 +476,31 @@
          ^Path dst (pt/-path dst)
          opts (interpret-copy-opts flags)]
     (Files/move src dst opts))))
+
+(defn copy
+  "Copy a file to a target file, returning the target path. By
+  default it fails with `FileAlreadyExistsException` if the
+  target exists; pass flags such as `#{:replace}` (see `move`
+  for the available copy options) to overwrite it. The source
+  is left untouched."
+  ([src dst] (copy src dst #{}))
+  ([src dst flags]
+   (let [^Path src (pt/-path src)
+         ^Path dst (pt/-path dst)
+         ^"[Ljava.nio.file.CopyOption;" opts (interpret-copy-opts flags)]
+     (Files/copy src dst opts))))
+
+(defn create-symlink
+  "Create a symbolic link at `link` pointing to `target`, which
+  does not need to exist. Returns the link path."
+  [link target]
+  (Files/createSymbolicLink (pt/-path link) (pt/-path target)
+                            (make-array FileAttribute 0)))
+
+(defn read-link
+  "Read the target of the symbolic link at the provided path."
+  [path]
+  (Files/readSymbolicLink (pt/-path path)))
 
 (defn create-tempdir
   "Creates a temp directory on the filesystem."
@@ -450,8 +580,14 @@
   (interpret-open-opts #{:truncate :create :write}))
 
 (defn- path->input-stream
-  [^Path path]
-  (Files/newInputStream path default-read-opts))
+  ([^Path path]
+   (path->input-stream path nil))
+  ([^Path path {:keys [nofollow-links]}]
+   (let [opts (into-array OpenOption
+                          (concat default-read-opts
+                                  (when nofollow-links
+                                    [LinkOption/NOFOLLOW_LINKS])))]
+     (Files/newInputStream path opts))))
 
 (defn- path->output-stream
   [^Path path]
@@ -466,7 +602,7 @@
     (let [^OutputStream os (path->output-stream path)]
       (jio/make-writer os opts)))
   (make-input-stream [path opts]
-    (jio/make-input-stream (path->input-stream path) opts))
+    (jio/make-input-stream (path->input-stream path opts) opts))
   (make-output-stream [path opts]
     (jio/make-output-stream (path->output-stream path) opts)))
 
